@@ -5,7 +5,8 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.slf4j.LoggerFactory
-import todo.adapter.in.http.{DocsRoutes, HealthRoutes, RequestLogging, TodoRoutes}
+import todo.adapter.in.http.{DocsRoutes, HealthRoutes, McpRoutes, RequestLogging, TodoRoutes}
+import todo.adapter.in.mcp.McpDispatcher
 import todo.adapter.out.postgres.{Database, DoobieTodoRepository, Migrator, PostgresPing}
 import todo.adapter.out.system.{RandomIdGen, SystemClock}
 import todo.application.TodoServiceImpl
@@ -33,6 +34,7 @@ object Main extends IOApp:
       service = TodoServiceImpl[IO](repository, SystemClock[IO], RandomIdGen[IO])
       routes = DocsRoutes[IO].routes <+>
         HealthRoutes[IO](PostgresPing[IO](xa)).routes <+>
+        McpRoutes[IO](McpDispatcher[IO](service)).routes <+>
         TodoRoutes[IO](service).routes
       httpApp = RequestLogging(routes.orNotFound)
       host = Host.fromString(config.http.host).getOrElse(host"0.0.0.0")
