@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#
+# Scans Scala source files for `// TODO(YYYY-MM-DD): ...` comments and syncs them
+# into the running todo-service via POST /api/todos/sync-comments.
+# Exits non-zero if any synced TODO is overdue (HTTP 409).
+set -euo pipefail
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+api_url="${TODO_API_URL:-http://localhost:8080}"
+
+payload="$(python3 - <<'PY'
+import json, pathlib, re
+
+pattern = re.compile(r'//\s*TODO(?:\(\s*([^)]+)\s*\))?\s*:\s*(.+)$', re.IGNORECASE)
+iso_date = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+iso_instant = re.compile(r'^\d{4}-\d{2}-\d{2}T.+Z$')
+
+comments = []
+for path in sorted(pathlib.Path("src/main").rglob("*.scala")):
+    for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        m = pattern.search(line)
+        if not m:
+            continue
+        tag = (m.group(1) or "").strip()
+        title = m.group(2).strip()
+        if not title:
+            continue
+        due_at = None
+        if iso_instant.match(tag):
+            due_at = tag
+        elif iso_date.match(tag):
+            due_at = f"{tag}T00:00:00Z"
+        comments.append({"file": str(path), "line": idx, "title": title, "dueAt": due_at})
+
+print(json.dumps({"comments": comments, "failOnOverdue": True}))
+PY
+)"
+
+status="$(curl -sS -o /tmp/todo-sync-response.json -w '%{http_code}' \
+  -X POST "${api_url}/api/todos/sync-comments" \
+  -H 'Content-Type: application/json' \
+  -d "$payload")"
+
+cat /tmp/todo-sync-response.json
+printf '\n'
+
+if [ "$status" -eq 409 ]; then
+  printf 'auto/sync-todos: overdue codebase TODOs detected (HTTP 409)\n' >&2
+  exit 1
+elif [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+  printf 'auto/sync-todos: sync failed with HTTP %s\n' "$status" >&2
+  exit 1
+fi

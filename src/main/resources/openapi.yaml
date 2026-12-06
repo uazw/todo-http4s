@@ -93,6 +93,47 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/ServerError'
+  /api/todos/sync-comments:
+    post:
+      summary: Sync codebase TODO comments into live todos
+      description: Idempotently creates, updates, and resolves todos backed by source-code TODO comments, optionally failing with 409 when any synced TODO is overdue.
+      operationId: syncCodebaseComments
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comments]
+              properties:
+                failOnOverdue:
+                  type: boolean
+                  default: false
+                comments:
+                  type: array
+                  items:
+                    type: object
+                    required: [file, line, title]
+                    properties:
+                      file:
+                        type: string
+                      line:
+                        type: integer
+                      title:
+                        type: string
+                      dueAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+      responses:
+        '200':
+          description: Sync report.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Overdue codebase TODOs detected while failOnOverdue is true.
+        '500':
+          $ref: '#/components/responses/ServerError'
   /api/todos/{id}:
     parameters:
       - name: id
