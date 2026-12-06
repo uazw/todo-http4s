@@ -5,10 +5,10 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.slf4j.LoggerFactory
-import todo.adapter.in.http.{DocsRoutes, HealthRoutes, RequestLogging, TodoRoutes}
+import todo.adapter.in.http.{CodebaseSyncRoutes, DocsRoutes, HealthRoutes, RequestLogging, TodoRoutes}
 import todo.adapter.out.postgres.{Database, DoobieTodoRepository, Migrator, PostgresPing}
 import todo.adapter.out.system.{RandomIdGen, SystemClock}
-import todo.application.TodoServiceImpl
+import todo.application.{CodebaseSyncServiceImpl, TodoServiceImpl}
 
 object Main extends IOApp:
 
@@ -30,9 +30,12 @@ object Main extends IOApp:
       xa <- Database.transactor[IO](config.database)
       _ <- Resource.eval(IO(logger.info("connected to {}", config.database.jdbcUrl)))
       repository = DoobieTodoRepository[IO](xa)
-      service = TodoServiceImpl[IO](repository, SystemClock[IO], RandomIdGen[IO])
+      clock = SystemClock[IO]
+      service = TodoServiceImpl[IO](repository, clock, RandomIdGen[IO])
+      codebaseSync = CodebaseSyncServiceImpl[IO](repository, service, clock)
       routes = DocsRoutes[IO].routes <+>
         HealthRoutes[IO](PostgresPing[IO](xa)).routes <+>
+        CodebaseSyncRoutes[IO](codebaseSync).routes <+>
         TodoRoutes[IO](service).routes
       httpApp = RequestLogging(routes.orNotFound)
       host = Host.fromString(config.http.host).getOrElse(host"0.0.0.0")
