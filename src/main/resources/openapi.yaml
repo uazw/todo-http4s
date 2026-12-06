@@ -93,6 +93,35 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/ServerError'
+  /api/todos/simulate:
+    post:
+      summary: Run a parallel-universe dry-run simulation
+      description: Snapshots current todos and executes hypothetical mutations and clock jumps purely in memory via the tagless-final State interpreter without mutating persistence.
+      operationId: simulateTodos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [steps]
+              properties:
+                steps:
+                  type: array
+                  items:
+                    type: object
+                    required: [op]
+                    properties:
+                      op:
+                        type: string
+                        enum: [create, update, delete, advance_clock, jump_to]
+      responses:
+        '200':
+          description: Simulation trace, diff, and resulting todos.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/ServerError'
   /api/todos/{id}:
     parameters:
       - name: id
