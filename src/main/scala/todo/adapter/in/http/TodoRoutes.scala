@@ -59,9 +59,12 @@ final class TodoRoutes[F[_]: Async](service: TodoService[F]) extends Http4sDsl[F
         case Left(failure) =>
           BadRequest(ErrorView.of("invalid_json", failure.message))
         case Right(body) =>
-          complete(service.create(CreateTodoRequest.toDomain(body))): todo =>
-            Created(TodoView.from(todo))
-              .map(_.putHeaders(Location(Uri.unsafeFromString(s"/api/todos/${todo.id.value}"))))
+          CreateTodoRequest.toDomain(body) match
+            case Left(error)  => errorResponse(error)
+            case Right(input) =>
+              complete(service.create(input)): todo =>
+                Created(TodoView.from(todo))
+                  .map(_.putHeaders(Location(Uri.unsafeFromString(s"/api/todos/${todo.id.value}"))))
 
   private def patch(req: Request[F], id: TodoId): F[Response[F]] =
     req

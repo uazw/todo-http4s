@@ -35,7 +35,10 @@ final class InMemoryTodoRepository[F[_]: Sync](state: Ref[F, Map[TodoId, Todo]])
       else (todos, None)
 
   def delete(id: TodoId): F[Boolean] =
-    state.modify(todos => (todos - id, todos.contains(id)))
+    state.modify: todos =>
+      val existed = todos.contains(id)
+      val cleaned = (todos - id).view.mapValues(t => t.copy(blockedBy = t.blockedBy - id)).toMap
+      (cleaned, existed)
 
   private def matches(filter: TodoFilter)(todo: Todo): Boolean =
     filter.status.forall(_ == todo.status) &&

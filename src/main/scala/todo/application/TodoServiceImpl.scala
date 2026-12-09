@@ -25,14 +25,18 @@ final class TodoServiceImpl[F[_]: Monad](
       valid <- EitherT.fromEither[F](Validation.createTodo(input))
       now <- EitherT.liftF(clock.now)
       uuid <- EitherT.liftF(ids.next)
+      todoId = TodoId(uuid)
+      _ <- validateDependenciesIfPresent(todoId, valid.blockedBy)
       todo = Todo(
-        id = TodoId(uuid),
+        id = todoId,
         title = valid.title,
         description = valid.description,
         status = TodoStatus.Pending,
         dueAt = valid.dueAt,
         createdAt = now,
-        updatedAt = now
+        updatedAt = now,
+        blockedBy = valid.blockedBy,
+        estimateMinutes = valid.estimateMinutes
       )
       saved <- EitherT.liftF(repository.insert(todo))
     yield saved).value
@@ -51,10 +55,27 @@ final class TodoServiceImpl[F[_]: Monad](
     (for
       existing <- findOrFail(id)
       patched <- EitherT.fromEither[F](Validation.patch(existing, patch))
+      _ <- patch.blockedBy.fold(EitherT.pure[F, TodoError](()))(deps => validateDependenciesIfPresent(id, deps))
       now <- EitherT.liftF(clock.now)
       saved <- EitherT.liftF(repository.replace(patched.copy(updatedAt = now)))
       todo <- EitherT.fromOption[F](saved, TodoError.NotFound(id))
     yield todo).value
+
+  private def validateDependenciesIfPresent(todoId: TodoId, deps: Set[TodoId]): EitherT[F, TodoError, Unit] =
+    if deps.isEmpty then EitherT.pure[F, TodoError](())
+    else
+      for
+        all <- EitherT.liftF(loadAll(offset = 0, acc = Nil))
+        byId = all.map(t => t.id -> t).toMap
+        _ <- EitherT.fromEither[F](TodoGraph.validateDependencies(todoId, deps, byId))
+      yield ()
+
+  private def loadAll(offset: Int, acc: List[Todo]): F[List[Todo]] =
+    repository
+      .list(TodoFilter.all, 500, offset)
+      .flatMap: batch =>
+        if batch.length < 500 then Monad[F].pure(acc ++ batch)
+        else loadAll(offset + batch.length, acc ++ batch)
 
   def delete(id: TodoId): Result[F, Unit] =
     EitherT

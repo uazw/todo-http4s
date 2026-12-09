@@ -26,7 +26,7 @@ class DoobieTodoRepositorySpec extends CatsEffectSuite:
 
   /** Clean slate per test — rows are truncated; the migrated schema is kept. */
   private def withRepository[A](body: TodoRepository[IO] => IO[A]): IO[A] =
-    sql"TRUNCATE todos".update.run.transact(xa) *> body(DoobieTodoRepository[IO](xa))
+    sql"TRUNCATE todos CASCADE".update.run.transact(xa) *> body(DoobieTodoRepository[IO](xa))
 
   private def todo(
       title: String,
@@ -156,18 +156,35 @@ class DoobieTodoRepositorySpec extends CatsEffectSuite:
         assertEquals(result.migrationsExecuted, 0)
         assertEquals(total, 0L)
 
-  test("a pre-Flyway database is baselined at V1 rather than re-running it"):
+  test("a pre-Flyway database is baselined at V1 and upgraded through V2"):
     val legacy = database().config.copy(name = "todo_legacy")
     val v1 = "db/migration/V1__create_todos.sql"
     for
       _ <- PostgresFixture.createDatabase(database().config, legacy.name)
-      // Simulate a database bootstrapped by the old schema.sql runner: tables, no history.
+      // Simulate a database bootstrapped by the old schema.sql runner: V1 tables, no history.
       _ <- PostgresFixture.execute(legacy, PostgresFixture.resourceText(v1))
       result <- Migrator.run[IO](legacy)
       info <- IO.blocking(Migrator.flyway(legacy).info().current())
     yield
-      assertEquals(result.migrationsExecuted, 0)
-      assertEquals(Option(info).map(_.getVersion.getVersion), Some("1"))
+      assertEquals(result.migrationsExecuted, 1)
+      assertEquals(Option(info).map(_.getVersion.getVersion), Some("2"))
+
+  test("dependencies and estimateMinutes round-trip through PostgreSQL and cascade on delete"):
+    withRepository: repository =>
+      val blocker = todo("design schema").copy(estimateMinutes = Some(45))
+      val dependent = todo("implement queries").copy(blockedBy = Set(blocker.id), estimateMinutes = Some(90))
+      for
+        _ <- repository.insert(blocker)
+        _ <- repository.insert(dependent)
+        loaded <- repository.find(dependent.id)
+        listed <- repository.list(TodoFilter.all, limit = 10, offset = 0)
+        _ <- repository.delete(blocker.id)
+        afterCascade <- repository.find(dependent.id)
+      yield
+        assertEquals(loaded.map(_.blockedBy), Some(Set(blocker.id)))
+        assertEquals(loaded.flatMap(_.estimateMinutes), Some(90))
+        assertEquals(listed.find(_.id == dependent.id).map(_.blockedBy), Some(Set(blocker.id)))
+        assertEquals(afterCascade.map(_.blockedBy), Some(Set.empty))
 
   test("corrupt status in database fails the read rather than silently falling back"):
     withRepository: repository =>
