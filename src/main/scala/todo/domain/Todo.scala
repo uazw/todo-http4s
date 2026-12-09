@@ -30,14 +30,18 @@ final case class Todo(
     status: TodoStatus,
     dueAt: Option[Instant],
     createdAt: Instant,
-    updatedAt: Instant
+    updatedAt: Instant,
+    blockedBy: Set[TodoId] = Set.empty,
+    estimateMinutes: Option[Int] = None
 )
 
 /** Payload accepted when creating a todo. */
 final case class CreateTodo(
     title: String,
     description: Option[String] = None,
-    dueAt: Option[Instant] = None
+    dueAt: Option[Instant] = None,
+    blockedBy: Set[TodoId] = Set.empty,
+    estimateMinutes: Option[Int] = None
 )
 
 /** Partial update. `None` means "leave this field alone"; the nested `Option` on `description`/`dueAt` distinguishes
@@ -47,7 +51,9 @@ final case class UpdateTodo(
     title: Option[String] = None,
     description: Option[Option[String]] = None,
     status: Option[TodoStatus] = None,
-    dueAt: Option[Option[Instant]] = None
+    dueAt: Option[Option[Instant]] = None,
+    blockedBy: Option[Set[TodoId]] = None,
+    estimateMinutes: Option[Option[Int]] = None
 )
 
 object UpdateTodo:

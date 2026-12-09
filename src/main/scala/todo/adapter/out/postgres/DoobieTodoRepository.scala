@@ -1,5 +1,6 @@
 package todo.adapter.out.postgres
 
+import cats.data.NonEmptyList
 import cats.effect.kernel.MonadCancelThrow
 import cats.syntax.all.*
 import doobie.*
@@ -18,7 +19,8 @@ import todo.domain.*
   */
 final class DoobieTodoRepository[F[_]: MonadCancelThrow](xa: Transactor[F]) extends TodoRepository[F]:
 
-  private val columns: Fragment = fr"id, title, description, status, due_at, created_at, updated_at"
+  private val columns: Fragment =
+    fr"id, title, description, status, due_at, created_at, updated_at, estimate_minutes"
 
   /** `doobie.postgres.implicits` maps java.time types through the driver's own `setObject`/`getObject` support, so
     * `Instant` reaches `TIMESTAMPTZ` as an absolute instant. Routing it through `java.sql.Timestamp` instead would
@@ -26,8 +28,8 @@ final class DoobieTodoRepository[F[_]: MonadCancelThrow](xa: Transactor[F]) exte
     * UTC.
     */
   private given Read[Todo] =
-    Read[(UUID, String, Option[String], TodoStatus, Option[Instant], Instant, Instant)].map:
-      case (id, title, description, status, dueAt, createdAt, updatedAt) =>
+    Read[(UUID, String, Option[String], TodoStatus, Option[Instant], Instant, Instant, Option[Int])].map:
+      case (id, title, description, status, dueAt, createdAt, updatedAt, estimateMinutes) =>
         Todo(
           id = TodoId(id),
           title = title,
@@ -35,7 +37,8 @@ final class DoobieTodoRepository[F[_]: MonadCancelThrow](xa: Transactor[F]) exte
           status = status,
           dueAt = dueAt,
           createdAt = createdAt,
-          updatedAt = updatedAt
+          updatedAt = updatedAt,
+          estimateMinutes = estimateMinutes
         )
 
   private def where(filter: TodoFilter): Fragment =
@@ -49,26 +52,50 @@ final class DoobieTodoRepository[F[_]: MonadCancelThrow](xa: Transactor[F]) exte
   private def like(raw: String): String =
     "%" + raw.trim.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
+  private def insertDependencies(todoId: TodoId, blockers: Set[TodoId]): ConnectionIO[Unit] =
+    blockers.toList.traverse_(blocker =>
+      sql"INSERT INTO todo_dependencies (todo_id, blocked_by_id) VALUES (${todoId.value}, ${blocker.value})".update.run.void
+    )
+
+  private def loadDependencies(ids: List[TodoId]): ConnectionIO[Map[TodoId, Set[TodoId]]] =
+    NonEmptyList.fromList(ids.map(_.value)) match
+      case None      => Map.empty[TodoId, Set[TodoId]].pure[ConnectionIO]
+      case Some(nel) =>
+        val query =
+          fr"SELECT todo_id, blocked_by_id FROM todo_dependencies WHERE" ++ Fragments.in(fr"todo_id", nel)
+        query
+          .query[(UUID, UUID)]
+          .to[List]
+          .map: pairs =>
+            pairs.groupMap(p => TodoId(p._1))(p => TodoId(p._2)).view.mapValues(_.toSet).toMap
+
   def insert(todo: Todo): F[Todo] =
-    sql"""INSERT INTO todos ($columns)
-          VALUES (${todo.id.value}, ${todo.title}, ${todo.description},
-                  ${todo.status}, ${todo.dueAt},
-                  ${todo.createdAt}, ${todo.updatedAt})""".update.run
-      .transact(xa)
-      .as(todo)
+    val program = for
+      _ <- sql"""INSERT INTO todos ($columns)
+                 VALUES (${todo.id.value}, ${todo.title}, ${todo.description},
+                         ${todo.status}, ${todo.dueAt},
+                         ${todo.createdAt}, ${todo.updatedAt}, ${todo.estimateMinutes})""".update.run
+      _ <- insertDependencies(todo.id, todo.blockedBy)
+    yield todo
+    program.transact(xa)
 
   def find(id: TodoId): F[Option[Todo]] =
-    (fr"SELECT" ++ columns ++ fr"FROM todos WHERE id = ${id.value}")
-      .query[Todo]
-      .option
-      .transact(xa)
+    val program = for
+      maybeTodo <- (fr"SELECT" ++ columns ++ fr"FROM todos WHERE id = ${id.value}").query[Todo].option
+      result <- maybeTodo match
+        case None       => Option.empty[Todo].pure[ConnectionIO]
+        case Some(todo) =>
+          loadDependencies(List(todo.id)).map(deps => Some(todo.copy(blockedBy = deps.getOrElse(todo.id, Set.empty))))
+    yield result
+    program.transact(xa)
 
   def list(filter: TodoFilter, limit: Int, offset: Int): F[List[Todo]] =
-    (fr"SELECT" ++ columns ++ fr"FROM todos" ++ where(filter) ++
-      fr"ORDER BY created_at DESC, id ASC LIMIT $limit OFFSET $offset")
-      .query[Todo]
-      .to[List]
-      .transact(xa)
+    val program = for
+      rows <- (fr"SELECT" ++ columns ++ fr"FROM todos" ++ where(filter) ++
+        fr"ORDER BY created_at DESC, id ASC LIMIT $limit OFFSET $offset").query[Todo].to[List]
+      deps <- loadDependencies(rows.map(_.id))
+    yield rows.map(todo => todo.copy(blockedBy = deps.getOrElse(todo.id, Set.empty)))
+    program.transact(xa)
 
   def count(filter: TodoFilter): F[Long] =
     (fr"SELECT count(*) FROM todos" ++ where(filter))
@@ -77,15 +104,24 @@ final class DoobieTodoRepository[F[_]: MonadCancelThrow](xa: Transactor[F]) exte
       .transact(xa)
 
   def replace(todo: Todo): F[Option[Todo]] =
-    sql"""UPDATE todos
-          SET title = ${todo.title},
-              description = ${todo.description},
-              status = ${todo.status},
-              due_at = ${todo.dueAt},
-              updated_at = ${todo.updatedAt}
-          WHERE id = ${todo.id.value}""".update.run
-      .transact(xa)
-      .map(rows => Option.when(rows > 0)(todo))
+    val program = for
+      rows <- sql"""UPDATE todos
+                    SET title = ${todo.title},
+                        description = ${todo.description},
+                        status = ${todo.status},
+                        due_at = ${todo.dueAt},
+                        updated_at = ${todo.updatedAt},
+                        estimate_minutes = ${todo.estimateMinutes}
+                    WHERE id = ${todo.id.value}""".update.run
+      updated <-
+        if rows > 0 then
+          for
+            _ <- sql"DELETE FROM todo_dependencies WHERE todo_id = ${todo.id.value}".update.run
+            _ <- insertDependencies(todo.id, todo.blockedBy)
+          yield Some(todo)
+        else Option.empty[Todo].pure[ConnectionIO]
+    yield updated
+    program.transact(xa)
 
   def delete(id: TodoId): F[Boolean] =
     sql"DELETE FROM todos WHERE id = ${id.value}".update.run

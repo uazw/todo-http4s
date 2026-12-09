@@ -93,6 +93,33 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/ServerError'
+  /api/todos/next:
+    get:
+      summary: Recommend the mathematically optimal next todo
+      description: Solves the dependency DAG using critical-path duration and downstream deadline slack to pick the highest-leverage actionable todo.
+      operationId: recommendNextTodo
+      responses:
+        '200':
+          description: Optimal next todo with critical path and explanation.
+        '204':
+          description: No actionable todos remain.
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/todos/graph:
+    get:
+      summary: Retrieve the dependency DAG and Mermaid diagram
+      operationId: getTodoGraph
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [json, mermaid]
+      responses:
+        '200':
+          description: Graph summary JSON or raw Mermaid flowchart text.
+        '500':
+          $ref: '#/components/responses/ServerError'
   /api/todos/{id}:
     parameters:
       - name: id
