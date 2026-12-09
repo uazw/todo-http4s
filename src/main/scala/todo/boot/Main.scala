@@ -5,10 +5,11 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.slf4j.LoggerFactory
-import todo.adapter.in.http.{DocsRoutes, HealthRoutes, RequestLogging, TodoRoutes}
+import todo.adapter.in.http.{DocsRoutes, EntropyRoutes, HealthRoutes, RequestLogging, TodoRoutes}
+import todo.adapter.in.scheduler.EntropyDaemon
 import todo.adapter.out.postgres.{Database, DoobieTodoRepository, Migrator, PostgresPing}
 import todo.adapter.out.system.{RandomIdGen, SystemClock}
-import todo.application.TodoServiceImpl
+import todo.application.{EntropyServiceImpl, TodoServiceImpl, WipDebtGuardTodoService}
 
 object Main extends IOApp:
 
@@ -30,9 +31,33 @@ object Main extends IOApp:
       xa <- Database.transactor[IO](config.database)
       _ <- Resource.eval(IO(logger.info("connected to {}", config.database.jdbcUrl)))
       repository = DoobieTodoRepository[IO](xa)
-      service = TodoServiceImpl[IO](repository, SystemClock[IO], RandomIdGen[IO])
+      clock = SystemClock[IO]
+      baseService = TodoServiceImpl[IO](repository, clock, RandomIdGen[IO])
+      service =
+        if config.entropy.enforceWipDebtCeiling then
+          WipDebtGuardTodoService[IO](baseService, repository, clock, config.entropy.policy.wipDebtCeiling)
+        else baseService
+      entropyService = EntropyServiceImpl[IO](repository, baseService, clock)
+      _ <-
+        if config.entropy.enabled then
+          EntropyDaemon.resource[IO](
+            entropyService,
+            config.entropy.policy,
+            config.entropy.interval,
+            report =>
+              IO(
+                logger.info(
+                  "entropy tick: bankrupted={} spawnedMitosis={} overdue={}",
+                  report.bankrupted.size,
+                  report.spawnedMitosis.size,
+                  report.overdueCount
+                )
+              )
+          )
+        else Resource.unit[IO]
       routes = DocsRoutes[IO].routes <+>
         HealthRoutes[IO](PostgresPing[IO](xa)).routes <+>
+        EntropyRoutes[IO](entropyService, config.entropy.policy).routes <+>
         TodoRoutes[IO](service).routes
       httpApp = RequestLogging(routes.orNotFound)
       host = Host.fromString(config.http.host).getOrElse(host"0.0.0.0")

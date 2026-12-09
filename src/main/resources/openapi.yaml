@@ -93,6 +93,28 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/ServerError'
+  /api/todos/entropy:
+    get:
+      summary: Inspect thermodynamic procrastination telemetry
+      description: Ranks todos by gravitational mass and reports overdue count, decay stages, and WIP debt ceiling status.
+      operationId: inspectEntropy
+      responses:
+        '200':
+          description: Thermodynamic snapshot.
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/todos/entropy/tick:
+    post:
+      summary: Run one thermodynamic physics tick
+      description: Applies todo bankruptcy to abandoned items and spawns idempotent mitosis sub-todos for overdue items.
+      operationId: tickEntropy
+      responses:
+        '200':
+          description: Tick report.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/ServerError'
   /api/todos/{id}:
     parameters:
       - name: id

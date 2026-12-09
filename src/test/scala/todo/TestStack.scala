@@ -5,11 +5,11 @@ import cats.syntax.all.*
 import java.time.{Duration, Instant}
 import java.util.UUID
 import org.http4s.HttpApp
-import todo.adapter.in.http.{DocsRoutes, HealthRoutes, TodoRoutes}
+import todo.adapter.in.http.{DocsRoutes, EntropyRoutes, HealthRoutes, TodoRoutes}
 import todo.adapter.out.fake.{FakeClock, FakeIdGen, InMemoryTodoRepository}
-import todo.application.TodoServiceImpl
-import todo.application.port.in.TodoService
-import todo.application.port.out.TodoRepository
+import todo.application.{EntropyServiceImpl, TodoServiceImpl}
+import todo.application.port.in.{EntropyService, TodoService}
+import todo.application.port.out.{Clock, TodoRepository}
 import todo.domain.Todo
 
 /** Wires the test stack with in-memory adapters and deterministic time/ids. */
@@ -19,12 +19,16 @@ object TestStack:
 
   final case class Fixture(
       repository: TodoRepository[IO],
+      clock: Clock[IO],
       service: TodoService[IO],
+      entropyService: EntropyService[IO],
       todoRoutes: TodoRoutes[IO],
+      entropyRoutes: EntropyRoutes[IO],
       healthRoutes: HealthRoutes[IO],
       docsRoutes: DocsRoutes[IO]
   ):
-    def http: HttpApp[IO] = (docsRoutes.routes <+> healthRoutes.routes <+> todoRoutes.routes).orNotFound
+    def http: HttpApp[IO] =
+      (docsRoutes.routes <+> healthRoutes.routes <+> entropyRoutes.routes <+> todoRoutes.routes).orNotFound
 
   def create(
       start: Instant = Epoch,
@@ -38,7 +42,9 @@ object TestStack:
       ids <- FakeIdGen.sequential[IO](namespace)
       repository = InMemoryTodoRepository[IO](state)
       service = TodoServiceImpl[IO](repository, clock, ids)
+      entropyService = EntropyServiceImpl[IO](repository, service, clock)
       todoRoutes = TodoRoutes[IO](service)
+      entropyRoutes = EntropyRoutes[IO](entropyService)
       healthRoutes = HealthRoutes[IO](isHealthy)
       docsRoutes = DocsRoutes[IO]
-    yield Fixture(repository, service, todoRoutes, healthRoutes, docsRoutes)
+    yield Fixture(repository, clock, service, entropyService, todoRoutes, entropyRoutes, healthRoutes, docsRoutes)
