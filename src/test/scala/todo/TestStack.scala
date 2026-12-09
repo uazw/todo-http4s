@@ -5,7 +5,8 @@ import cats.syntax.all.*
 import java.time.{Duration, Instant}
 import java.util.UUID
 import org.http4s.HttpApp
-import todo.adapter.in.http.{DocsRoutes, HealthRoutes, TodoRoutes}
+import todo.adapter.in.http.{DocsRoutes, HealthRoutes, McpRoutes, TodoRoutes}
+import todo.adapter.in.mcp.McpDispatcher
 import todo.adapter.out.fake.{FakeClock, FakeIdGen, InMemoryTodoRepository}
 import todo.application.TodoServiceImpl
 import todo.application.port.in.TodoService
@@ -21,10 +22,12 @@ object TestStack:
       repository: TodoRepository[IO],
       service: TodoService[IO],
       todoRoutes: TodoRoutes[IO],
+      mcpRoutes: McpRoutes[IO],
       healthRoutes: HealthRoutes[IO],
       docsRoutes: DocsRoutes[IO]
   ):
-    def http: HttpApp[IO] = (docsRoutes.routes <+> healthRoutes.routes <+> todoRoutes.routes).orNotFound
+    def http: HttpApp[IO] =
+      (docsRoutes.routes <+> healthRoutes.routes <+> mcpRoutes.routes <+> todoRoutes.routes).orNotFound
 
   def create(
       start: Instant = Epoch,
@@ -39,6 +42,7 @@ object TestStack:
       repository = InMemoryTodoRepository[IO](state)
       service = TodoServiceImpl[IO](repository, clock, ids)
       todoRoutes = TodoRoutes[IO](service)
+      mcpRoutes = McpRoutes[IO](McpDispatcher[IO](service))
       healthRoutes = HealthRoutes[IO](isHealthy)
       docsRoutes = DocsRoutes[IO]
-    yield Fixture(repository, service, todoRoutes, healthRoutes, docsRoutes)
+    yield Fixture(repository, service, todoRoutes, mcpRoutes, healthRoutes, docsRoutes)
